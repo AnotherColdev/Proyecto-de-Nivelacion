@@ -1,0 +1,543 @@
+Sprint 1 – Guía paso a paso (Code‑ First) para crear BD y tablas, y poblar 
+con Postman 
+Ejemplo base: Biblioteca (PostgreSQL + Spring Boot + JPA + DTO + Postman). 
+Arquitectura de la solución 
+ 
+
+Estructura de carpetas – biblioteca-service (Spring Boot + JPA + DTO) 
+ 
+Vamos a usar una estructura profesional por capas (no todo mezclado en controller). 
+ 
+biblioteca-service 
+│ 
+├── docker-compose.yml 
+├── pom.xml 
+├── README.md 
+│ 
+└── src 
+    └── main 
+        ├── java 
+        │   └── com 
+        │       └── ejemplo 
+        │           └── biblioteca 
+        │ 
+        │               ├── BibliotecaApplication.java 
+        │               │ 
+        │               ├── controller 
+        │               │     └── LibroController.java 
+        │               │ 
+        │               ├── service 
+        │               │     └── LibroService.java 
+        │               │ 
+        │               ├── repository 
+        │               │     └── LibroRepository.java 
+        │               │ 
+        │               ├── entity 
+        │               │     ├── LibroEntity.java 
+        │               │     └── PrestamoEntity.java 
+        │               │ 
+        │               ├── dto 
+        │               │     ├── LibroCreateRequest.java 
+        │               │     └── LibroResponse.java 
+        │               │ 
+        │               └── exception 
+        │                     ├── GlobalExceptionHandler.java 
+        │                     └── BusinessException.java 
+        │ 
+        └── resources 
+              ├── application.yml 
+              └── data.sql (opcional si algún día quieren precargar) 
+ 
+Enfoque: 100% reproducible (cero pgAdmin, cero CREATE TABLE manual). Docker Compose crea la base de 
+datos y JPA/Hibernate crea las tablas a partir de las entidades Java. 
+¿Por qué esta estructura? 
+1. controller 
+Solo HTTP. 
+No lógica de negocio. 
+No acceso directo a BD. 
+Responsabilidad: 
+ Recibir request 
+ Validar DTO 
+ Llamar al service 
+ Devolver ResponseEntity 
+2. service 
+Aquí vive la lógica real. 
+Ejemplo: 
+ Validar que ISBN no exista 
+ Cambiar estado disponible 
+ Aplicar reglas 
+Si mañana cambias de REST a GraphQL, el service no cambia. 
+3. repository 
+Acceso a datos. 
+Spring Data JPA genera CRUD automáticamente. 
+Nunca metes lógica de negocio aquí. 
+4. entity 
+Representa la tabla. 
+Regla importante: 
+Entity ≠ DTO 
+Nunca devuelvas Entity directamente. 
+5. dto 
+Contrato externo de la API. 
+ CreateRequest → lo que entra 
+ Response → lo que sale 
+Esto evita que el frontend dependa de tu estructura de base de datos. 
+🔹 6. exception 
+Muy importante que lo aprendas temprano. 
+Aquí puedes tener: 
+BusinessException.java 
+ Para reglas de negocio 
+GlobalExceptionHandler.java 
+ Con @RestControllerAdvice 
+ Así no devuelves errores feos tipo: 
+Whitelabel Error Page 
+ 
+Sino algo profesional tipo: 
+{ 
+  "timestamp": "2026-02-21T14:10:00", 
+  "status": 409, 
+  "error": "ISBN ya existe" 
+} 
+ 
+1. Qué vamos a construir y por qué 
+Objetivo: Entender el flujo completo de un backend profesional: 
+• Infraestructura declarativa (Docker) para que todos tengan el mismo entorno. 
+• Persistencia Code‑First con JPA: las tablas nacen de las clases @Entity. 
+• API limpia con DTOs para no exponer entidades directamente. 
+• Pruebas con Postman para crear (poblar) datos y verificar que quedaron en la BD. 
+2. Requisitos 
+• JDK 21 
+• Maven 3.9+ 
+• Docker Desktop 
+• Postman 
+• (Opcional) IntelliJ o VSCode 
+3. Paso 1 – Crear la base de datos con Docker Compose (sin tocar herramientas 
+manuales) 
+Por qué: en un equipo real, la infraestructura debe levantarse igual para todos (dev/test). Docker Compose 
+permite declarar el estado esperado. Al levantar el contenedor, Postgres crea la BD automáticamente. 
+Crea (o ajusta) este archivo en la raíz del repo: docker-compose.yml 
+services: 
+  postgres: 
+    image: postgres:16 
+    container_name: biblioteca_postgres 
+    environment: 
+      POSTGRES_USER: reto 
+      POSTGRES_PASSWORD: reto 
+      POSTGRES_DB: biblioteca_db   # <- aquí Postgres crea la BD automáticamente 
+    ports: 
+      - "5432:5432" 
+    volumes: 
+      - pgdata:/var/lib/postgresql/data 
+ 
+volumes: 
+  pgdata: 
+Levanta Postgres: 
+docker compose up -d 
+docker ps 
+Qué verificar: 
+• Que el contenedor biblioteca_postgres esté en estado Up. 
+• Que el puerto 5432 esté disponible. 
+Si el puerto 5432 está ocupado, cambia a '5433:5432' y ajusta el datasource URL en Spring. 
+4. Paso 2 – Crear el microservicio Spring Boot (biblioteca-service) 
+Por qué: el microservicio será responsable de exponer la API y persistir datos. 
+Dependencias recomendadas: 
+• Spring Web (REST) 
+• Spring Data JPA (persistencia) 
+• PostgreSQL Driver 
+• Validation (validación de requests) 
+• (Opcional) Lombok (reduce getters/setters, pero aquí mostraremos getters/setters explícitos) 
+application.yml (ejemplo): 
+server: 
+  port: 8082 
+ 
+spring: 
+  datasource: 
+    url: jdbc:postgresql://localhost:5432/biblioteca_db 
+    username: reto 
+    password: reto 
+  jpa: 
+    hibernate: 
+      ddl-auto: update   # <- clave: crea/actualiza tablas desde @Entity 
+    show-sql: true 
+    properties: 
+      hibernate: 
+        format_sql: true 
+Por qué ddl-auto=update: 
+• Para clase y desarrollo: crea tablas si no existen y agrega columnas si cambian. 
+• En producción real se usa Flyway/Liquibase (migraciones versionadas), pero no lo necesitamos en Sprint 1. 
+5. Paso 3 – Definir las tablas como Entidades JPA (Code‑ First) 
+Por qué: JPA mapea clases Java a tablas. Cada @Entity se convierte en una tabla. 
+Vamos a crear 2 tablas: 
+• libro 
+• prestamo (relacionada a libro) 
+ 
+En este sprint implementaremos endpoints solo para 'libro', pero 'prestamo' sirve para que vean cómo se genera 
+una FK. 
+5.1 Entity: LibroEntity.java (genera tabla 'libro') 
+package com.ejemplo.biblioteca.entity; 
+ 
+import jakarta.persistence.*; 
+import java.time.LocalDateTime; 
+ 
+@Entity 
+@Table(name = "libro", uniqueConstraints = { 
+        @UniqueConstraint(name = "uk_libro_isbn", columnNames = "isbn") 
+}) 
+public class LibroEntity { 
+ 
+    @Id 
+    @GeneratedValue(strategy = GenerationType.IDENTITY) 
+    private Long id; 
+ 
+    @Column(nullable = false, length = 20, unique = true) 
+    private String isbn; 
+ 
+    @Column(nullable = false, length = 150) 
+    private String titulo; 
+ 
+    @Column(nullable = false, length = 120) 
+    private String autor; 
+ 
+    private Integer anioPublicacion; 
+ 
+    @Column(nullable = false) 
+    private Boolean disponible = true; 
+ 
+    @Column(nullable = false) 
+    private LocalDateTime createdAt = LocalDateTime.now(); 
+ 
+    public LibroEntity() {} 
+ 
+    public LibroEntity(String isbn, String titulo, String autor, Integer 
+anioPublicacion) { 
+        this.isbn = isbn; 
+        this.titulo = titulo; 
+        this.autor = autor; 
+        this.anioPublicacion = anioPublicacion; 
+        this.disponible = true; 
+    } 
+ 
+    // Getters y Setters (explícitos para aprendizaje) 
+    public Long getId() { return id; } 
+    public void setId(Long id) { this.id = id; } 
+ 
+    public String getIsbn() { return isbn; } 
+    public void setIsbn(String isbn) { this.isbn = isbn; } 
+ 
+    public String getTitulo() { return titulo; } 
+    public void setTitulo(String titulo) { this.titulo = titulo; } 
+ 
+    public String getAutor() { return autor; } 
+    public void setAutor(String autor) { this.autor = autor; } 
+ 
+    public Integer getAnioPublicacion() { return anioPublicacion; } 
+    public void setAnioPublicacion(Integer anioPublicacion) { this.anioPublicacion = 
+anioPublicacion; } 
+ 
+    public Boolean getDisponible() { return disponible; } 
+    public void setDisponible(Boolean disponible) { this.disponible = disponible; } 
+ 
+    public LocalDateTime getCreatedAt() { return createdAt; } 
+    public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; } 
+} 
+5.2 Entity: PrestamoEntity.java (genera tabla 'prestamo' + FK libro_id) 
+package com.ejemplo.biblioteca.entity; 
+ 
+import jakarta.persistence.*; 
+import java.time.LocalDate; 
+ 
+@Entity 
+@Table(name = "prestamo") 
+public class PrestamoEntity { 
+ 
+    @Id 
+    @GeneratedValue(strategy = GenerationType.IDENTITY) 
+    private Long id; 
+ 
+    @ManyToOne(optional = false, fetch = FetchType.LAZY) 
+    @JoinColumn(name = "libro_id", nullable = false) 
+    private LibroEntity libro; 
+ 
+    @Column(nullable = false, length = 120) 
+    private String nombrePrestatario; 
+ 
+    @Column(nullable = false) 
+    private LocalDate fechaPrestamo = LocalDate.now(); 
+ 
+    private LocalDate fechaDevolucion; 
+ 
+    @Column(nullable = false, length = 20) 
+    private String estado = "ACTIVO"; 
+ 
+    public PrestamoEntity() {} 
+ 
+    // Getters y Setters 
+    public Long getId() { return id; } 
+    public void setId(Long id) { this.id = id; } 
+ 
+    public LibroEntity getLibro() { return libro; } 
+    public void setLibro(LibroEntity libro) { this.libro = libro; } 
+ 
+    public String getNombrePrestatario() { return nombrePrestatario; } 
+    public void setNombrePrestatario(String nombrePrestatario) { this.nombrePrestatario 
+= nombrePrestatario; } 
+ 
+    public LocalDate getFechaPrestamo() { return fechaPrestamo; } 
+    public void setFechaPrestamo(LocalDate fechaPrestamo) { this.fechaPrestamo = 
+fechaPrestamo; } 
+ 
+    public LocalDate getFechaDevolucion() { return fechaDevolucion; } 
+    public void setFechaDevolucion(LocalDate fechaDevolucion) { this.fechaDevolucion = 
+fechaDevolucion; } 
+ 
+    public String getEstado() { return estado; } 
+    public void setEstado(String estado) { this.estado = estado; } 
+} 
+Qué pasa al arrancar la aplicación: 
+• Hibernate conecta a biblioteca_db. 
+• Detecta @Entity y crea/actualiza las tablas libro y prestamo. 
+• Crea la FK prestamo.libro_id → libro.id automáticamente. 
+6. Paso 4 – Repository (acceso a datos) y por qué existe 
+Por qué: el Repository encapsula el acceso a la BD. Con Spring Data JPA no escribimos SQL para CRUD básico. 
+El Service usa el Repository; el Controller nunca debería hablar directo con la BD. 
+LibroRepository.java 
+package com.ejemplo.biblioteca.repository; 
+ 
+import com.ejemplo.biblioteca.entity.LibroEntity; 
+import org.springframework.data.jpa.repository.JpaRepository; 
+ 
+public interface LibroRepository extends JpaRepository<LibroEntity, Long> { 
+    boolean existsByIsbn(String isbn); 
+} 
+7. Paso 5 – DTOs (API limpia) y por qué NO devolvemos Entity 
+Por qué usar DTO: 
+• Evita exponer campos internos de la entidad (como createdAt, flags, etc.). 
+• Permite cambiar la estructura de la API sin tocar la BD. 
+• Facilita validación y contratos claros para el frontend. 
+ 
+En este ejemplo: 
+• LibroCreateRequest: lo que recibimos al crear un libro. 
+• LibroResponse: lo que devolvemos al cliente. 
+LibroCreateRequest.java 
+package com.ejemplo.biblioteca.dto; 
+ 
+import jakarta.validation.constraints.NotBlank; 
+import jakarta.validation.constraints.Size; 
+ 
+public class LibroCreateRequest { 
+ 
+    @NotBlank 
+    @Size(max = 20) 
+    private String isbn; 
+ 
+    @NotBlank 
+    @Size(max = 150) 
+    private String titulo; 
+ 
+    @NotBlank 
+    @Size(max = 120) 
+    private String autor; 
+ 
+    private Integer anioPublicacion; 
+ 
+    // getters/setters 
+    public String getIsbn() { return isbn; } 
+    public void setIsbn(String isbn) { this.isbn = isbn; } 
+ 
+    public String getTitulo() { return titulo; } 
+    public void setTitulo(String titulo) { this.titulo = titulo; } 
+ 
+    public String getAutor() { return autor; } 
+    public void setAutor(String autor) { this.autor = autor; } 
+ 
+    public Integer getAnioPublicacion() { return anioPublicacion; } 
+    public void setAnioPublicacion(Integer anioPublicacion) { this.anioPublicacion = 
+anioPublicacion; } 
+} 
+LibroResponse.java 
+package com.ejemplo.biblioteca.dto; 
+ 
+public class LibroResponse { 
+    private Long id; 
+    private String isbn; 
+    private String titulo; 
+    private String autor; 
+    private Integer anioPublicacion; 
+    private Boolean disponible; 
+ 
+    public static LibroResponse of(Long id, String isbn, String titulo, String autor, 
+Integer anio, Boolean disponible) { 
+        LibroResponse r = new LibroResponse(); 
+        r.id = id; 
+        r.isbn = isbn; 
+        r.titulo = titulo; 
+        r.autor = autor; 
+        r.anioPublicacion = anio; 
+        r.disponible = disponible; 
+        return r; 
+    } 
+ 
+    // getters/setters 
+    public Long getId() { return id; } 
+    public void setId(Long id) { this.id = id; } 
+ 
+    public String getIsbn() { return isbn; } 
+    public void setIsbn(String isbn) { this.isbn = isbn; } 
+ 
+    public String getTitulo() { return titulo; } 
+    public void setTitulo(String titulo) { this.titulo = titulo; } 
+ 
+    public String getAutor() { return autor; } 
+    public void setAutor(String autor) { this.autor = autor; } 
+ 
+    public Integer getAnioPublicacion() { return anioPublicacion; } 
+    public void setAnioPublicacion(Integer anioPublicacion) { this.anioPublicacion = 
+anioPublicacion; } 
+ 
+    public Boolean getDisponible() { return disponible; } 
+    public void setDisponible(Boolean disponible) { this.disponible = disponible; } 
+} 
+8. Paso 6 – Service (reglas de negocio) y por qué NO poner lógica en el 
+Controller 
+Por qué: el Service concentra reglas de negocio (validaciones funcionales, consistencia) y coordina repositorios. 
+El Controller solo recibe la solicitud HTTP y delega al Service. 
+LibroService.java 
+package com.ejemplo.biblioteca.service; 
+ 
+import com.ejemplo.biblioteca.dto.LibroCreateRequest; 
+import com.ejemplo.biblioteca.dto.LibroResponse; 
+import com.ejemplo.biblioteca.entity.LibroEntity; 
+import com.ejemplo.biblioteca.repository.LibroRepository; 
+import org.springframework.stereotype.Service; 
+ 
+import java.util.List; 
+ 
+@Service 
+public class LibroService { 
+ 
+    private final LibroRepository repo; 
+ 
+    public LibroService(LibroRepository repo) { 
+        this.repo = repo; 
+    } 
+ 
+    public LibroResponse crear(LibroCreateRequest req) { 
+        if (repo.existsByIsbn(req.getIsbn())) { 
+            throw new IllegalArgumentException("ISBN ya existe"); 
+        } 
+ 
+        LibroEntity entity = new LibroEntity( 
+                req.getIsbn(), 
+                req.getTitulo(), 
+                req.getAutor(), 
+                req.getAnioPublicacion() 
+        ); 
+ 
+        LibroEntity saved = repo.save(entity); 
+ 
+        return LibroResponse.of( 
+                saved.getId(), 
+                saved.getIsbn(), 
+                saved.getTitulo(), 
+                saved.getAutor(), 
+                saved.getAnioPublicacion(), 
+                saved.getDisponible() 
+        ); 
+    } 
+ 
+    public List<LibroResponse> listar() { 
+        return repo.findAll().stream() 
+                .map(l -> LibroResponse.of( 
+                        l.getId(), l.getIsbn(), l.getTitulo(), 
+                        l.getAutor(), l.getAnioPublicacion(), l.getDisponible() 
+                )) 
+                .toList(); 
+    } 
+ 
+    public LibroResponse buscar(Long id) { 
+        LibroEntity l = repo.findById(id) 
+                .orElseThrow(() -> new IllegalArgumentException("Libro no 
+encontrado")); 
+        return LibroResponse.of( 
+                l.getId(), l.getIsbn(), l.getTitulo(), 
+                l.getAutor(), l.getAnioPublicacion(), l.getDisponible() 
+        ); 
+    } 
+} 
+9. Paso 7 – Controller (API REST) y pruebas con Postman 
+Por qué: el Controller expone endpoints HTTP. Aquí usamos DTOs y validación. 
+Endpoints: 
+• POST /libros (crear) 
+• GET /libros (listar) 
+• GET /libros/{id} (detalle) 
+LibroController.java 
+package com.ejemplo.biblioteca.controller; 
+ 
+import com.ejemplo.biblioteca.dto.LibroCreateRequest; 
+import com.ejemplo.biblioteca.dto.LibroResponse; 
+import com.ejemplo.biblioteca.service.LibroService; 
+import jakarta.validation.Valid; 
+import org.springframework.http.ResponseEntity; 
+import org.springframework.web.bind.annotation.*; 
+ 
+import java.util.List; 
+ 
+@RestController 
+@RequestMapping("/libros") 
+public class LibroController { 
+ 
+    private final LibroService service; 
+ 
+    public LibroController(LibroService service) { 
+        this.service = service; 
+    } 
+ 
+    @PostMapping 
+    public ResponseEntity<LibroResponse> crear(@Valid @RequestBody LibroCreateRequest 
+req) { 
+        return ResponseEntity.status(201).body(service.crear(req)); 
+    } 
+ 
+    @GetMapping 
+    public ResponseEntity<List<LibroResponse>> listar() { 
+        return ResponseEntity.ok(service.listar()); 
+    } 
+ 
+    @GetMapping("/{id}") 
+    public ResponseEntity<LibroResponse> buscar(@PathVariable Long id) { 
+        return ResponseEntity.ok(service.buscar(id)); 
+    } 
+} 
+10. Paso 8 – Poblar la BD con 5 registros usando Postman 
+Por qué: poblar desde Postman valida el flujo real de la API y demuestra que los datos se guardaron en 
+PostgreSQL. 
+Configura en Postman: 
+• Method: POST 
+• URL: http://localhost:8082/libros 
+• Header: Content-Type = application/json 
+• Body: raw (JSON) 
+ 
+Envía estos 5 requests (copiar/pegar): 
+1) {"isbn":"978-0001","titulo":"Microservicios sin dolor","autor":"S. 
+Arquitecta","anioPublicacion":2021} 
+2) {"isbn":"978-0002","titulo":"Spring Boot para humanos","autor":"J. 
+Backend","anioPublicacion":2022} 
+3) {"isbn":"978-0003","titulo":"DTO vs Entity: la guerra que importa","autor":"A. 
+CleanCode","anioPublicacion":2020} 
+4) {"isbn":"978-0004","titulo":"PostgreSQL esencial","autor":"P. 
+DBA","anioPublicacion":2019} 
+5) {"isbn":"978-0005","titulo":"Arquitectura en capas y servicios","autor":"G. 
+Diseñadora","anioPublicacion":2023} 
+Luego valida con: GET http://localhost:8082/libros (debe devolver una lista de 5 libros). 
+11. Verificación opcional (sin ‘gestor manual’): consultar desde consola 
+Si quieres verificar que realmente quedaron en Postgres, entra al contenedor y consulta con psql (esto es 
+verificación técnica por consola). 
+docker exec -it biblioteca_postgres psql -U reto -d biblioteca_db 
+\dt 
+select id, isbn, titulo from libro order by id; 
+12. Checklist de entrega (para evaluación rápida) 
+ docker-compose up -d levanta Postgres y crea biblioteca_db 
+ Ejecutar la app crea tablas automáticamente (ddl-auto=update) 
+ POST /libros permite crear registros 
+ GET /libros lista 5 libros creados 
+ Código separado en Controller/Service/Repository + DTOs 
+ Entities y DTOs con getters/setters explícitos (aprendizaje) 
